@@ -26,9 +26,9 @@ import logging
 from datetime import datetime
 from typing import Any, Dict, Optional
 from dataclasses import dataclass
-
-from src.config import settings
 from src.services.circuit_breaker import circuit_breaker
+from src.services.rate_limiter import rate_limiter
+from src.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +96,12 @@ class PostCallProcessor:
         # The check happens in circuit_breaker.check_capacity(), which is
         # called by the dialler — not here, before spending the tokens.
         await circuit_breaker.record_postcall_start()
+        estimated_tokens = settings.LLM_AVG_TOKENS_PER_CALL
+
+        if not await rate_limiter.can_process(estimated_tokens):
+            raise RuntimeError("LLM rate limit reached")
+
+        await rate_limiter.reserve(estimated_tokens)
 
         try:
             prompt = self._build_analysis_prompt(
@@ -109,6 +115,7 @@ class PostCallProcessor:
             elapsed_ms = (datetime.utcnow() - start_time).total_seconds() * 1000
 
             result = self._parse_response(response, elapsed_ms)
+            await rate_limiter.release(estimated_tokens)
 
             # Result written to interaction_metadata — the dashboard's hot cache.
             # There is no separate "analysis results" table. The JSONB column on
