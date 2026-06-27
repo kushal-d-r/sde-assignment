@@ -80,11 +80,12 @@ class PostCallRetryQueue:
             return False
 
         next_attempt = current_attempt + 1
+        backoff_delay = self.retry_delay * (2 ** (next_attempt - 1))
         entry = {
             "interaction_id": interaction_id,
             "attempt": next_attempt,
             "last_error": error,
-            "next_retry_at": time.time() + self.retry_delay,
+            "next_retry_at": time.time() + backoff_delay,
             "payload": payload,
         }
 
@@ -100,6 +101,7 @@ class PostCallRetryQueue:
                 "interaction_id": interaction_id,
                 "attempt": next_attempt,
                 "next_retry_at": entry["next_retry_at"],
+                "backoff_delay": backoff_delay,
             },
         )
         return True
