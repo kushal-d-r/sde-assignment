@@ -52,6 +52,29 @@ class PostCallMetricsTracker:
         per-customer if you want customer-level visibility.
         """
         start = await redis_client.get(f"postcall:metrics:{interaction_id}:start")
+        current_minute = int(time.time() // 60)
+
+        token_key = f"metrics:tokens:{current_minute}"
+
+        await redis_client.incrby(
+            token_key,
+            tokens_used,
+        )
+
+        await redis_client.expire(
+            token_key,
+            3600,
+        )
+        
+        await redis_client.incr(
+            "metrics:processed_calls"
+        )
+        
+        await redis_client.expire(
+            "metrics:processed_calls",
+            3600,
+        )
+        
         wall_time_s = time.time() - float(start) if start else 0
 
         logger.info(
@@ -87,6 +110,33 @@ class PostCallMetricsTracker:
                 # interactions that fell through completely. Currently none exists.
             },
         )
+        
+        await redis_client.incr(
+            "metrics:failed_calls"
+        )
+
+        await redis_client.expire(
+            "metrics:failed_calls",
+            3600,
+        )
+
+    async def get_processing_stats(self):
+        """
+        Returns basic processing statistics.
+        """
+
+        processed = int(
+            await redis_client.get("metrics:processed_calls") or 0
+        )
+
+        failed = int(
+            await redis_client.get("metrics:failed_calls") or 0
+        )
+
+        return {
+            "processed_calls": processed,
+            "failed_calls": failed,
+        }
 
 
 metrics_tracker = PostCallMetricsTracker()
