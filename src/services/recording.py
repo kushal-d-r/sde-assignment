@@ -57,10 +57,31 @@ async def fetch_and_upload_recording(
     # the LLM quota is sitting idle, the analysis hasn't started, and the
     # dashboard still shows "processing" for what might be a confirmed rebook
     # that the sales team is waiting to act on.
-    await asyncio.sleep(settings.RECORDING_WAIT_SECONDS)
+    max_wait = settings.RECORDING_WAIT_SECONDS
+    poll_interval = 5
+    elapsed = 0
+
+    recording_url = None
+
+    while elapsed < max_wait:
+        recording_url = await _fetch_exotel_recording_url(
+        call_sid,
+        exotel_account_id,
+    )
+
+        if recording_url:
+            break
+
+        await asyncio.sleep(poll_interval)
+        elapsed += poll_interval
+
+        if recording_url:
+            break
+
+    await asyncio.sleep(poll_interval)
+    elapsed += poll_interval
 
     try:
-        recording_url = await _fetch_exotel_recording_url(call_sid, exotel_account_id)
 
         if not recording_url:
             # Not available after 45s. We move on. No record that we tried.
