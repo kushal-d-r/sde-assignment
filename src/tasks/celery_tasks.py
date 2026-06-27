@@ -52,7 +52,7 @@ logger = logging.getLogger(__name__)
     name="process_interaction_end_background_task",
     bind=True,
     max_retries=3,
-    default_retry_delay=60,  # Fixed 60s — no exponential backoff
+    default_retry_delay=60,   # Fixed 60s — no exponential backoff
     acks_late=True,           # Task only acked after completion, not on receipt.
                               # This means a worker crash causes redelivery — good.
                               # But "redelivery" goes to the back of the queue,
@@ -129,31 +129,36 @@ async def _process_interaction(task, payload: Dict[str, Any]):
     #
     # Under load, recordings often arrive in 10–15s. We wait 45s anyway.
     # Sometimes they arrive after 60s. We've already given up by then.
-    recording_s3_key = await fetch_and_upload_recording(
-        interaction_id=ctx.interaction_id,
-        call_sid=ctx.call_sid,
-        exotel_account_id=ctx.exotel_account_id or "",
+    processor = PostCallProcessor()
+
+    recording_task = asyncio.create_task(
+        fetch_and_upload_recording(
+            interaction_id=ctx.interaction_id,
+            call_sid=ctx.call_sid,
+            exotel_account_id=ctx.exotel_account_id or "",
+        )
     )
 
+    analysis_task = asyncio.create_task(
+        processor.process_post_call(
+            ctx,
+            single_prompt=True,
+        )
+    )
+
+    recording_s3_key, result = await asyncio.gather(
+        recording_task,
+        analysis_task,
+    )
+    
     if recording_s3_key:
         logger.info(
             "recording_uploaded",
-            extra={"interaction_id": interaction_id, "s3_key": recording_s3_key},
+            extra={
+                "interaction_id": interaction_id,
+                "s3_key": recording_s3_key,
+            },
         )
-    # If recording_s3_key is None, we continue silently. No alert, no retry,
-    # no flag on the interaction. The recording is just gone.
-
-    # ── Step 2: LLM analysis ──────────────────────────────────────────────────
-    # Full analysis on every call. 1,500 tokens average. No pre-screening.
-    # A call where the customer said "wrong number" after one sentence gets the
-    # same treatment as a confirmed rebook.
-    #
-    # The LLM rate limit (settings.LLM_TOKENS_PER_MINUTE) is not checked before
-    # this call. If we're over the limit, the provider returns a 429 and this
-    # raises an exception, which triggers Celery retry — which goes to the back
-    # of the 100K-item queue and makes the problem worse.
-    processor = PostCallProcessor()
-    result = await processor.process_post_call(ctx, single_prompt=True)
 
     await metrics_tracker.track_processing_completed(
         interaction_id, result.tokens_used, result.latency_ms
